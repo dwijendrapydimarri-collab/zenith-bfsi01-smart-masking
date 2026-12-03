@@ -22,6 +22,7 @@ data/
 # Coverage & build artifacts
 .coverage
 htmlcov/
+pytest-report.xml
 dist/
 build/
 *.egg-info/

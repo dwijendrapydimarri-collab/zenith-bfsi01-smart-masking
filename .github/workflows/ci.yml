@@ -1,0 +1,82 @@
+name: ZENITH BFSI-01 3-Backend Parity & Security CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  parity-and-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bank
+          POSTGRES_PASSWORD: bankpass
+          POSTGRES_DB: bankdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bank -d bankdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: bankpass
+          MYSQL_DATABASE: bankdb
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pbankpass"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+
+    env:
+      ZENITH_ENV: test
+      ZENITH_SQLITE_URL: sqlite:///data/bank_sqlite.db
+      ZENITH_POSTGRES_URL: postgresql+psycopg://bank:bankpass@127.0.0.1:5432/bankdb
+      ZENITH_MYSQL_URL: mysql+pymysql://root:bankpass@127.0.0.1:3306/bankdb
+      ZENITH_AUDIT_DB_PATH: data/audit.db
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Seed SQLite, PostgreSQL, and MySQL backends
+        run: uv run python -m db.seed --dialect all
+
+      - name: Run full pytest suite (require 0 failed, 0 skipped)
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run pytest -v --junitxml=pytest-report.xml
+          uv run python -c "
+          import xml.etree.ElementTree as ET, sys
+          root = ET.parse('pytest-report.xml').getroot()
+          suite = root.find('testsuite') or root
+          tests = int(suite.attrib['tests'])
+          skipped = int(suite.attrib.get('skipped', 0))
+          failures = int(suite.attrib.get('failures', 0))
+          errors = int(suite.attrib.get('errors', 0))
+          print(f'CI_PYTEST_SUMMARY: tests={tests} passed={tests-skipped-failures-errors} skipped={skipped} failures={failures} errors={errors}')
+          if skipped != 0 or failures != 0 or errors != 0:
+              sys.exit(1)
+          "
+
+      - name: Run Semgrep static security analysis
+        run: uv tool run semgrep --config auto --no-git-ignore --error db core api ui
