@@ -1,5 +1,7 @@
 # ZENITH 2K26 BFSI-01 — Deterministic SQL Masking & Anti-Exfiltration Proxy
 
+[![ZENITH BFSI-01 3-Backend Parity & Security CI](https://github.com/dwijendrapydimarri-collab/zenith-bfsi01-smart-masking/actions/workflows/ci.yml/badge.svg)](https://github.com/dwijendrapydimarri-collab/zenith-bfsi01-smart-masking/actions/workflows/ci.yml)
+
 A deterministic, zero-mutation, role-aware SQL data masking and anti-exfiltration proxy for Banking, Financial Services, and Insurance (BFSI) workloads across **SQLite**, **PostgreSQL**, and **MySQL**.
 
 Every query is parsed via `sqlglot` Abstract Syntax Tree (AST) lineage before hitting a read-only database engine, guarded against side-channel extraction probes, masked/scrubbed per role, and logged in an isolated, tamper-evident hash-chained SQLite audit store (`data/audit.db`). **Zero LLMs or external AI APIs** are used anywhere at runtime.
@@ -98,9 +100,9 @@ bru run --env local
 
 ## Verification & Measured Benchmarks
 
-* **Pytest Suite (`uv run pytest -v`):** **`144 passed, 2 skipped, 0 failed`** (`146` collected in `4.07s`).
-  * **Verified Backends:** Live end-to-end SQLite DB execution, FastAPI `TestClient`, and cross-dialect AST/policy parity across `sqlite`, `postgres`, and `mysql`.
-  * **Gated Live Parity Tests (`2 skipped`):** `test_live_cross_dialect_parity_postgres` and `test_live_cross_dialect_parity_mysql` skip automatically when Docker Desktop / containers are stopped and execute live once `docker compose up -d` and `uv run python -m db.seed --dialect all` are run.
+* **Pytest Suite (`uv run pytest -v`):**
+  * **GitHub Actions Live 3-Backend CI (`ubuntu-latest` + `postgres:16-alpine` + `mysql:8.4` + SQLite):** **`146 passed, 0 skipped, 0 failed`** (`2.83s`) — verified live across **all 3 database backends (`sqlite`, `postgres`, `mysql`)**, including catalog tag parity and byte-for-byte masked result parity.
+  * **Local Workstation (Docker Desktop stopped):** `144 passed, 2 skipped, 0 failed` (`4.07s`), gating `test_live_cross_dialect_parity_postgres` and `test_live_cross_dialect_parity_mysql` until local Docker containers are running.
 * **Bruno API Contract Collection (`bru run --env local`):** **`9/9` requests passed, `47/47` assertions passed** (`1102 ms`).
 * **Semgrep Static Security Analysis (`semgrep --config auto --no-git-ignore db core api ui`):** **`0` findings** (`290` rules scanned across `28` targets).
 * **Zero-Mutation Proof (`compute_db_checksum` on `data/bank_sqlite.db`):**
