@@ -1,0 +1,27 @@
+meta {
+  name: Query - Blocked SUBSTR Exfiltration Probe
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "sql": "SELECT customer_id, SUBSTR(email, 1, 5) AS email_probe FROM customers LIMIT 5",
+    "role": "analyst",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 403
+  res.body.allowed: eq false
+  res.body.blocked: eq true
+  res.body.block_reason: isDefined
+  res.body.row_count: eq 0
+}

@@ -1,0 +1,18 @@
+meta {
+  name: Verify Audit Hash Chain
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{base_url}}/audit/verify
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.valid: eq true
+  res.body.total_entries: gte 0
+  res.body.first_invalid_seq: isNull
+}

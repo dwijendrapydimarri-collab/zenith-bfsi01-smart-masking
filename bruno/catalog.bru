@@ -1,0 +1,22 @@
+meta {
+  name: Sensitivity Catalog
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/catalog?dialect={{dialect}}
+  body: none
+  auth: inherit
+}
+
+params:query {
+  dialect: {{dialect}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.dialect: eq sqlite
+  res.body.tables.customers.table_name: eq customers
+  res.body.tables.support_tickets.table_name: eq support_tickets
+}

@@ -1,0 +1,24 @@
+meta {
+  name: Audit Entries
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{base_url}}/audit?limit=25&offset=0
+  body: none
+  auth: inherit
+}
+
+params:query {
+  limit: 25
+  offset: 0
+}
+
+assert {
+  res.status: eq 200
+  res.body: isArray
+  res.body[0].seq: gte 1
+  res.body[0].prev_hash: isString
+  res.body[0].entry_hash: isString
+}

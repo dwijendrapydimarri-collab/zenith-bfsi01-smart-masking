@@ -1,0 +1,28 @@
+meta {
+  name: Query - Analyst (Joinable Pseudonym Aggregation)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "sql": "SELECT a.account_id, COUNT(t.txn_id) AS txn_count, SUM(t.amount) AS total_amount FROM accounts a JOIN transactions t ON a.account_id = t.account_id GROUP BY a.account_id LIMIT 5",
+    "role": "analyst",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.allowed: eq true
+  res.body.blocked: eq false
+  res.body.role: eq analyst
+  res.body.row_count: gt 0
+  res.body.masked_columns: contains account_id
+}

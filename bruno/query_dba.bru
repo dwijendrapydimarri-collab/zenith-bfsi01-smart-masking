@@ -1,0 +1,28 @@
+meta {
+  name: Query - DBA (Unmasked)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "sql": "SELECT t.ticket_id, t.status, t.description, c.full_name, cd.card_number, a.balance FROM support_tickets t JOIN customers c ON t.customer_id = c.customer_id JOIN accounts a ON c.customer_id = a.customer_id JOIN cards cd ON a.account_id = cd.account_id LIMIT 5",
+    "role": "dba",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.allowed: eq true
+  res.body.blocked: eq false
+  res.body.role: eq dba
+  res.body.row_count: gt 0
+  res.body.entry_hash: isString
+}

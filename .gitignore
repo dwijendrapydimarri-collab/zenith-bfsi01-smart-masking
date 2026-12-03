@@ -1,0 +1,27 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments & local env
+.venv/
+.env
+.env.*
+
+# Local runtime databases & artifacts
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Coverage & build artifacts
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/

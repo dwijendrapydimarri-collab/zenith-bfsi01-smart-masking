@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "ZENITH 2K26 BFSI-01",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}

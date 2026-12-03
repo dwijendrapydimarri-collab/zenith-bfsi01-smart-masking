@@ -1,0 +1,29 @@
+meta {
+  name: Query - Auditor (Salted SHA-256 + Partial Mask)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "sql": "SELECT t.ticket_id, t.status, t.description, c.full_name, cd.card_number, a.balance FROM support_tickets t JOIN customers c ON t.customer_id = c.customer_id JOIN accounts a ON c.customer_id = a.customer_id JOIN cards cd ON a.account_id = cd.account_id LIMIT 5",
+    "role": "auditor",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.allowed: eq true
+  res.body.blocked: eq false
+  res.body.role: eq auditor
+  res.body.masked_columns: contains full_name
+  res.body.masked_columns: contains card_number
+  res.body.rows[0].card_number: contains -XXXX-XXXX-
+}
