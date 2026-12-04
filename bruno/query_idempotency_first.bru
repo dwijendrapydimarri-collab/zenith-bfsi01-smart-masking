@@ -1,0 +1,39 @@
+meta {
+  name: Query - Idempotency First Request (X-Request-Id)
+  type: http
+  seq: 17
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_support}}
+  X-Request-Id: {{idempotency_req_id}}
+}
+
+body:json {
+  {
+    "sql": "SELECT branch_id, branch_name FROM branches ORDER BY branch_id LIMIT 2",
+    "dialect": "{{dialect}}"
+  }
+}
+
+script:pre-request {
+  const reqId = "bruno-idem-" + Date.now() + "-" + Math.floor(Math.random() * 100000);
+  bru.setVar("idempotency_req_id", reqId);
+}
+
+script:post-response {
+  bru.setVar("idem_entry_hash", res.body.entry_hash);
+}
+
+assert {
+  res.status: eq 200
+  res.body.allowed: eq true
+  res.body.row_count: eq 2
+  res.body.entry_hash: isString
+}

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sqlite3
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Final
 
@@ -32,6 +34,7 @@ from core.models import (
     Role,
     SensitivityCatalog,
     SensitivityTag,
+    TokenResponse,
 )
 from core.scanner import (
     AADHAAR_EMBEDDED_RE,
@@ -244,6 +247,35 @@ ANALYST_JOIN_GROUP_SQL: Final[str] = (
     "ORDER BY a.account_id "
     "LIMIT 10"
 )
+
+ANALYST_JOIN_GROUP_BROAD_SQL: Final[str] = (
+    "SELECT a.branch_id, COUNT(t.txn_id) AS txn_count, SUM(t.amount) AS total_amount "
+    "FROM accounts a "
+    "JOIN transactions t ON a.account_id = t.account_id "
+    "GROUP BY a.branch_id "
+    "ORDER BY a.branch_id "
+    "LIMIT 10"
+)
+
+
+def _assert_canonical_decimal_str(
+    value: object,
+    expected: object | None = None,
+) -> None:
+    """Assert value is a canonical 2-decimal string (and optionally matches expected Decimal)."""
+    assert isinstance(value, str), (
+        f"Expected canonical decimal str, got {value!r} ({type(value).__name__})"
+    )
+    assert re.fullmatch(r"-?\d+\.\d{2}", value) is not None, (
+        f"Expected canonical 2-decimal format, got {value!r}"
+    )
+    if expected is not None:
+        expected_dec = Decimal(str(expected)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if expected_dec.is_zero():
+            expected_dec = Decimal("0.00")
+        assert Decimal(value) == expected_dec
 
 
 def _execute_and_mask(
@@ -810,18 +842,19 @@ def test_dba_receives_unmasked_rows_and_empty_masked_columns(
         "JOIN support_tickets t ON c.customer_id = t.customer_id "
         "ORDER BY c.customer_id LIMIT 3"
     )
+    _, raw_rows = execute_readonly_query(seeded_sqlite_engine, sql)
     _, rows, masked_cols = _execute_and_mask(
         seeded_sqlite_engine, sqlite_catalog, sql, "sqlite", "dba", test_salt
     )
     assert masked_cols == []
     assert len(rows) == 3
-    for row in rows:
+    for row, raw_row in zip(rows, raw_rows, strict=True):
         assert row["full_name"] != "[REDACTED]"
         assert PAN_EMBEDDED_RE.fullmatch(str(row["pan"]))
         assert is_luhn_valid(str(row["card_number"]))
         assert len(str(row["cvv"])) == 3 and str(row["cvv"]).isdigit()
-        assert isinstance(row["balance"], float)
-        assert isinstance(row["salary"], float)
+        _assert_canonical_decimal_str(row["balance"], raw_row["balance"])
+        _assert_canonical_decimal_str(row["salary"], raw_row["salary"])
         assert PAN_EMBEDDED_RE.search(str(row["description"]))
 
 
@@ -865,8 +898,8 @@ def test_auditor_masking_policy_and_no_salt_leak(
         assert aud["cvv"] == "[REDACTED]"
         assert aud["account_number"] == mask_account_number(str(raw["account_number"]))
         assert aud["iban"] == mask_iban(str(raw["iban"]))
-        assert isinstance(aud["balance"], float)
-        assert isinstance(aud["salary"], float)
+        _assert_canonical_decimal_str(aud["balance"], raw["balance"])
+        _assert_canonical_decimal_str(aud["salary"], raw["salary"])
         _assert_no_raw_pii_in_text(str(aud["description"]))
         assert test_salt not in json.dumps(aud)
 
@@ -898,7 +931,7 @@ def test_analyst_masking_policy_including_account_number_hash(
         assert ana["account_number"] == salted_sha256(str(raw["account_number"]), test_salt)
         assert ana["card_number"] == mask_card_number(str(raw["card_number"]))
         assert ana["cvv"] == "[REDACTED]"
-        assert isinstance(ana["balance"], float)
+        _assert_canonical_decimal_str(ana["balance"], raw["balance"])
 
 
 def test_analyst_join_and_group_by_pseudonym_consistency(
@@ -906,18 +939,48 @@ def test_analyst_join_and_group_by_pseudonym_consistency(
     sqlite_catalog: SensitivityCatalog,
     test_salt: str,
 ) -> None:
-    """Verify analyst JOIN/GROUP BY returns consistent salted account_id digests across queries."""
-    _, agg_rows_1, agg_masked = _execute_and_mask(
+    """Verify k-anonymity suppression on small account buckets and pseudonym consistency on broad branch buckets."""
+    # Per-account buckets only have 3-4 transactions (< min_k_anonymity=5), so non-DBA gets 0 rows while DBA gets 10.
+    _, suppressed_rows, suppressed_masked = _execute_and_mask(
         seeded_sqlite_engine, sqlite_catalog, ANALYST_JOIN_GROUP_SQL, "sqlite", "analyst", test_salt
+    )
+    assert suppressed_masked == ["account_id"]
+    assert suppressed_rows == []
+
+    _, dba_small_rows, dba_small_masked = _execute_and_mask(
+        seeded_sqlite_engine, sqlite_catalog, ANALYST_JOIN_GROUP_SQL, "sqlite", "dba", test_salt
+    )
+    assert dba_small_masked == []
+    assert len(dba_small_rows) == 10
+    for dba_row in dba_small_rows:
+        _assert_canonical_decimal_str(dba_row["total_amount"])
+
+    # Per-branch buckets have 38-65 transactions (>= 5), so analyst receives 10 consistent pseudonymized buckets.
+    _, agg_rows_1, agg_masked = _execute_and_mask(
+        seeded_sqlite_engine,
+        sqlite_catalog,
+        ANALYST_JOIN_GROUP_BROAD_SQL,
+        "sqlite",
+        "analyst",
+        test_salt,
     )
     _, agg_rows_2, _ = _execute_and_mask(
-        seeded_sqlite_engine, sqlite_catalog, ANALYST_JOIN_GROUP_SQL, "sqlite", "analyst", test_salt
+        seeded_sqlite_engine,
+        sqlite_catalog,
+        ANALYST_JOIN_GROUP_BROAD_SQL,
+        "sqlite",
+        "analyst",
+        test_salt,
     )
     assert agg_rows_1 == agg_rows_2
-    assert agg_masked == ["account_id"]
+    assert agg_masked == ["branch_id"]
     assert len(agg_rows_1) == 10
 
-    ref_sql = "SELECT account_id FROM accounts ORDER BY account_id LIMIT 10"
+    _, raw_agg_rows = execute_readonly_query(
+        seeded_sqlite_engine, ANALYST_JOIN_GROUP_BROAD_SQL
+    )
+
+    ref_sql = "SELECT branch_id FROM branches ORDER BY branch_id LIMIT 10"
     _, ref_rows, _ = _execute_and_mask(
         seeded_sqlite_engine, sqlite_catalog, ref_sql, "sqlite", "analyst", test_salt
     )
@@ -925,11 +988,13 @@ def test_analyst_join_and_group_by_pseudonym_consistency(
         seeded_sqlite_engine, sqlite_catalog, ref_sql, "sqlite", "dba", test_salt
     )
 
-    for agg_row, ref_row, raw_row in zip(agg_rows_1, ref_rows, raw_ref_rows, strict=True):
-        assert agg_row["account_id"] == ref_row["account_id"]
-        assert agg_row["account_id"] == salted_sha256(str(raw_row["account_id"]), test_salt)
-        assert int(agg_row["txn_count"] or 0) >= 1
-        assert isinstance(agg_row["total_amount"], float)
+    for agg_row, ref_row, raw_row, raw_agg_row in zip(
+        agg_rows_1, ref_rows, raw_ref_rows, raw_agg_rows, strict=True
+    ):
+        assert agg_row["branch_id"] == ref_row["branch_id"]
+        assert agg_row["branch_id"] == salted_sha256(str(raw_row["branch_id"]), test_salt)
+        assert int(agg_row["txn_count"] or 0) >= 5
+        _assert_canonical_decimal_str(agg_row["total_amount"], raw_agg_row["total_amount"])
 
 
 def test_support_masking_policy_redaction_cards_and_numeric_buckets(
@@ -1133,26 +1198,53 @@ def test_api_endpoints_end_to_end_audit_and_403_handling(
     api_client: TestClient,
     test_salt: str,
 ) -> None:
-    """Verify FastAPI /health, /catalog, /query (200 & 403), /audit, and /audit/verify."""
+    """Verify FastAPI /health, JWT auth, /catalog, /query (200 & 403), /audit, and /audit/verify."""
     health_resp = api_client.get("/health")
     assert health_resp.status_code == 200
     health_json = health_resp.json()
     assert health_json["dialects"]["sqlite"] is True
     assert health_json["audit_chain_valid"] is True
 
-    cat_resp = api_client.get("/catalog", params={"dialect": "sqlite"})
+    unauth_cat = api_client.get("/catalog", params={"dialect": "sqlite"})
+    assert unauth_cat.status_code == 401
+
+    def _issue_headers(role: Role) -> dict[str, str]:
+        tok_resp = api_client.post("/auth/token", json={"role": role, "sub": f"redteam-{role}"})
+        assert tok_resp.status_code == 200
+        tok = TokenResponse.model_validate(tok_resp.json())
+        return {"Authorization": f"Bearer {tok.access_token}"}
+
+    support_headers = _issue_headers("support")
+    analyst_headers = _issue_headers("analyst")
+    auditor_headers = _issue_headers("auditor")
+
+    cat_resp = api_client.get(
+        "/catalog",
+        params={"dialect": "sqlite"},
+        headers=support_headers,
+    )
     assert cat_resp.status_code == 200
     assert "support_tickets" in cat_resp.json()["tables"]
 
     ok_resp = api_client.post(
         "/query",
         json={"sql": CUJ1_SUPPORT_SQL, "role": "support", "dialect": "sqlite"},
+        headers=support_headers,
     )
     assert ok_resp.status_code == 200
     parsed_ok = QueryResponse.model_validate(ok_resp.json())
     assert parsed_ok.allowed is True
     assert parsed_ok.blocked is False
     assert parsed_ok.row_count == 5
+    assert parsed_ok.state_trace == [
+        "AUTHENTICATED",
+        "RATE_CHECKED",
+        "PARSED",
+        "POLICY_CHECKED",
+        "EXECUTED_RO",
+        "MASKED",
+        "AUDITED",
+    ]
     assert parsed_ok.rows[0]["full_name"] == "[REDACTED]"
     assert parsed_ok.rows[0]["pan"] == "[REDACTED]"
     assert "-XXXX-XXXX-" in str(parsed_ok.rows[0]["card_number"])
@@ -1166,6 +1258,7 @@ def test_api_endpoints_end_to_end_audit_and_403_handling(
             "role": "analyst",
             "dialect": "sqlite",
         },
+        headers=analyst_headers,
     )
     assert blocked_resp.status_code == 403
     parsed_blocked = QueryResponse.model_validate(blocked_resp.json())
@@ -1173,14 +1266,33 @@ def test_api_endpoints_end_to_end_audit_and_403_handling(
     assert parsed_blocked.blocked is True
     assert parsed_blocked.block_reason is not None
     assert parsed_blocked.row_count == 0
+    assert parsed_blocked.state_trace == [
+        "AUTHENTICATED",
+        "RATE_CHECKED",
+        "PARSED",
+        "POLICY_BLOCKED",
+        "AUDITED",
+    ]
 
-    audit_resp = api_client.get("/audit", params={"limit": 10, "offset": 0})
+    forbidden_audit = api_client.get(
+        "/audit",
+        params={"limit": 10, "offset": 0},
+        headers=analyst_headers,
+    )
+    assert forbidden_audit.status_code == 403
+    assert forbidden_audit.json()["code"] == "INSUFFICIENT_ROLE"
+
+    audit_resp = api_client.get(
+        "/audit",
+        params={"limit": 10, "offset": 0},
+        headers=auditor_headers,
+    )
     assert audit_resp.status_code == 200
     audit_entries = audit_resp.json()
     assert len(audit_entries) >= 2
     assert any(entry["blocked"] is True for entry in audit_entries)
 
-    verify_resp = api_client.get("/audit/verify")
+    verify_resp = api_client.get("/audit/verify", headers=auditor_headers)
     assert verify_resp.status_code == 200
     verify_json = verify_resp.json()
     assert verify_json["valid"] is True
@@ -1200,6 +1312,7 @@ def test_ast_dialect_parity_across_sqlite_postgres_mysql(
     allowed_queries = (
         CUJ1_SUPPORT_SQL,
         ANALYST_JOIN_GROUP_SQL,
+        ANALYST_JOIN_GROUP_BROAD_SQL,
         "SELECT * FROM customers LIMIT 5",
         "SELECT c.*, k.pan FROM customers c JOIN kyc k ON c.customer_id = k.customer_id LIMIT 5",
     )
@@ -1244,8 +1357,8 @@ def _assert_live_dialect_parity(
         tgt_tags = [(c.column_name, c.tag, c.is_free_text, c.is_numeric_financial) for c in tgt_tbl.columns]
         assert tgt_tags == sq_tags
 
-    # 2. Masked output parity across all roles
-    for sql in (CUJ1_SUPPORT_SQL, ANALYST_JOIN_GROUP_SQL):
+    # 2. Masked output parity across all roles (including small-bucket k-anonymity & broad branch grouping)
+    for sql in (CUJ1_SUPPORT_SQL, ANALYST_JOIN_GROUP_SQL, ANALYST_JOIN_GROUP_BROAD_SQL):
         for role in ALL_ROLES:
             sq_cols, sq_rows, sq_masked = _execute_and_mask(
                 sqlite_engine, sqlite_catalog, sql, "sqlite", role, test_salt
@@ -1416,7 +1529,8 @@ def test_boost_masker_source_precedence_and_non_numeric_resilience(
     )
     assert cols == ["account_number", "balance"]
     assert all("-XXXX-XXXX-" in str(row["account_number"]) for row in rows)
-    assert all(isinstance(row["balance"], float) for row in rows)
+    for row in rows:
+        _assert_canonical_decimal_str(row["balance"])
 
     from core.models import ColumnSource, ProjectedColumn
 

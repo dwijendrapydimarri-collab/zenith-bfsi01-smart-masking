@@ -1,13 +1,17 @@
 meta {
   name: Query - Support (Redacted PII + Scrubbed Free-Text)
   type: http
-  seq: 6
+  seq: 14
 }
 
 post {
   url: {{base_url}}/query
   body: json
   auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_support}}
 }
 
 body:json {
@@ -25,4 +29,7 @@ assert {
   res.body.role: eq support
   res.body.rows[0].full_name: eq [REDACTED]
   res.body.rows[0].card_number: contains -XXXX-XXXX-
+  res.body.rows[0].balance: matches ^(0-1K|1K-10K|10K-50K|50K-250K|250K\+)$
+  res.body.rows[0].description: contains [EMAIL_REDACTED]
+  res.body.state_trace: contains MASKED
 }

@@ -257,6 +257,54 @@ _VALUE_WINDOW_FUNCTION_NAMES: Final[frozenset[str]] = frozenset(
     {"LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE"}
 )
 
+_WINDOW_THIS_WRAPPERS: Final[tuple[type[exp.Expression], ...]] = (
+    exp.Filter,
+    exp.WithinGroup,
+    exp.IgnoreNulls,
+    exp.RespectNulls,
+)
+
+_EXTRA_AGGREGATE_FUNCTION_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "TOTAL",
+        "COUNT_IF",
+        "COUNTIF",
+        "SUM",
+        "AVG",
+        "MIN",
+        "MAX",
+        "COUNT",
+        "GROUP_CONCAT",
+        "STRING_AGG",
+        "LISTAGG",
+        "ARRAY_AGG",
+        "STDDEV",
+        "STDDEV_POP",
+        "STDDEV_SAMP",
+        "VARIANCE",
+        "VAR_POP",
+        "VAR_SAMP",
+        "MEDIAN",
+        "MODE",
+        "PERCENTILE_CONT",
+        "PERCENTILE_DISC",
+        "BIT_AND",
+        "BIT_OR",
+        "BIT_XOR",
+        "BOOL_AND",
+        "BOOL_OR",
+        "EVERY",
+        "JSON_AGG",
+        "JSONB_AGG",
+        "JSON_OBJECTAGG",
+        "JSON_ARRAYAGG",
+        "JSON_GROUP_ARRAY",
+        "JSON_GROUP_OBJECT",
+        "ANY_VALUE",
+        "XMLAGG",
+    }
+)
+
 _SENSITIVE_PROBE_TAGS: Final[frozenset[SensitivityTag]] = frozenset(
     {"PII_HIGH", "FINANCIAL_CONFIDENTIAL", "PSEUDO_KEY"}
 )
@@ -668,15 +716,26 @@ def _eval_expr(
         inner_cols = _resolve_query(node, frame, ctx)
         return _merge_lineages([col.to_lineage() for col in inner_cols])
 
-    if isinstance(node, exp.Count):
-        if isinstance(node.this, exp.Star):
+    if isinstance(node, (exp.Count, exp.CountIf)):
+        if isinstance(node, exp.Count) and isinstance(node.this, exp.Star):
             # COUNT(*) counts rows without projecting or inspecting sensitive column data.
             return _ExprLineage()
         child_lineages = [
             _eval_expr(child, frame, ctx, select_aliases=select_aliases, clause=clause)
             for child in node.iter_expressions()
         ]
-        return _merge_lineages(child_lineages)
+        combined = _merge_lineages(child_lineages)
+        effective_tag: SensitivityTag = (
+            "PUBLIC"
+            if combined.effective_tag == "FINANCIAL_CONFIDENTIAL"
+            else combined.effective_tag
+        )
+        return _ExprLineage(
+            sources=combined.sources,
+            effective_tag=effective_tag,
+            is_free_text=False,
+            is_numeric_financial=False,
+        )
 
     if isinstance(node, exp.Star):
         raise _GuardBlockError(
@@ -693,12 +752,55 @@ def _eval_expr(
         )
         return resolved.to_lineage()
 
+    if isinstance(node, exp.Filter):
+        this_node = node.this
+        filter_node = node.expression
+        this_lineage = (
+            _eval_expr(
+                this_node,
+                frame,
+                ctx,
+                select_aliases=select_aliases,
+                clause=clause,
+            )
+            if isinstance(this_node, exp.Expression)
+            else _ExprLineage()
+        )
+        filter_lineage = (
+            _eval_expr(
+                filter_node,
+                frame,
+                ctx,
+                select_aliases=select_aliases,
+                clause="WHERE",
+            )
+            if isinstance(filter_node, exp.Expression)
+            else _ExprLineage()
+        )
+        if ctx.role != "dba" and _has_pii_high(filter_lineage):
+            raise _GuardBlockError(
+                f"FILTER (WHERE ...) predicate on PII_HIGH column is prohibited for role '{ctx.role}'"
+            )
+        combined = _merge_lineages([this_lineage, filter_lineage])
+        filter_tag: SensitivityTag = (
+            combined.effective_tag
+            if _has_pii_high(combined)
+            else this_lineage.effective_tag
+        )
+        return _ExprLineage(
+            sources=combined.sources,
+            effective_tag=filter_tag,
+            is_free_text=this_lineage.is_free_text,
+            is_numeric_financial=this_lineage.is_numeric_financial,
+        )
+
     if isinstance(node, exp.Window):
         # Validate window expression, PARTITION BY, and ORDER BY against sensitive/PII_HIGH probes.
         partition_nodes = list(node.args.get("partition_by") or [])
         partition_set = {id(p) for p in partition_nodes}
         order_node = node.args.get("order")
         child_lineages: list[_ExprLineage] = []
+        this_lineage: _ExprLineage | None = None
 
         for child in node.iter_expressions():
             if child is order_node and isinstance(child, exp.Order):
@@ -735,21 +837,37 @@ def _eval_expr(
                     select_aliases=select_aliases,
                     clause=clause,
                 )
-                if child is node.this and ctx.role != "dba":
-                    if _has_pii_high(part_or_this):
-                        raise _GuardBlockError(
-                            f"Window function over PII_HIGH column is prohibited for role '{ctx.role}'"
-                        )
-                    if (
-                        isinstance(child, _VALUE_WINDOW_AST_TYPES)
-                        or _func_name(child) in _VALUE_WINDOW_FUNCTION_NAMES
-                    ) and _has_sensitive_probe_tag(part_or_this):
-                        label = _func_name(child) or type(child).__name__.upper()
-                        raise _GuardBlockError(
-                            f"Cross-row window function '{label}' on {part_or_this.effective_tag} column is prohibited for role '{ctx.role}'"
-                        )
+                if child is node.this:
+                    this_lineage = part_or_this
+                    if ctx.role != "dba":
+                        if _has_pii_high(part_or_this):
+                            raise _GuardBlockError(
+                                f"Window function over PII_HIGH column is prohibited for role '{ctx.role}'"
+                            )
+                        if (
+                            isinstance(child, _VALUE_WINDOW_AST_TYPES)
+                            or _func_name(child) in _VALUE_WINDOW_FUNCTION_NAMES
+                        ) and _has_sensitive_probe_tag(part_or_this):
+                            label = _func_name(child) or type(child).__name__.upper()
+                            raise _GuardBlockError(
+                                f"Cross-row window function '{label}' on {part_or_this.effective_tag} column is prohibited for role '{ctx.role}'"
+                            )
                 child_lineages.append(part_or_this)
-        return _merge_lineages(child_lineages)
+
+        combined = _merge_lineages(child_lineages)
+        if this_lineage is not None:
+            window_tag: SensitivityTag = (
+                combined.effective_tag
+                if _has_pii_high(combined)
+                else this_lineage.effective_tag
+            )
+            return _ExprLineage(
+                sources=combined.sources,
+                effective_tag=window_tag,
+                is_free_text=this_lineage.is_free_text,
+                is_numeric_financial=this_lineage.is_numeric_financial,
+            )
+        return combined
 
     child_lineages = [
         _eval_expr(child, frame, ctx, select_aliases=select_aliases, clause=clause)
@@ -1362,13 +1480,72 @@ def _resolve_query(
     raise _GuardBlockError(f"Unsupported query node: {type(query).__name__}")
 
 
+def _is_window_function_call(node: exp.Expression) -> bool:
+    """Return True if node is the direct target (with optional window wrappers) of OVER."""
+    cur = node
+    while isinstance(cur.parent, _WINDOW_THIS_WRAPPERS) and cur.parent.this is cur:
+        cur = cur.parent
+    return isinstance(cur.parent, exp.Window) and cur.parent.this is cur
+
+
+def _select_uses_group_or_aggregate(select: exp.Select) -> bool:
+    """Return True if this SELECT level uses GROUP BY or a non-window SQL aggregate."""
+    if select.args.get("group") is not None:
+        return True
+    for node in select.walk(prune=lambda n: n is not select and isinstance(n, exp.Query)):
+        if node is select:
+            continue
+        if isinstance(node, exp.AggFunc) and not _is_window_function_call(node):
+            return True
+        if (
+            isinstance(node, exp.Anonymous)
+            and _func_name(node) in _EXTRA_AGGREGATE_FUNCTION_NAMES
+            and not _is_window_function_call(node)
+        ):
+            return True
+    return False
+
+
+def _apply_k_anonymity_guard(root: exp.Query, min_k_anonymity: int) -> None:
+    """Inject/merge HAVING COUNT(*) >= k on every grouped or aggregated SELECT subtree."""
+    for select in root.find_all(exp.Select):
+        if not _select_uses_group_or_aggregate(select):
+            continue
+        k_cond = exp.GTE(
+            this=exp.Count(this=exp.Star()),
+            expression=exp.Literal.number(min_k_anonymity),
+        )
+        existing_having = select.args.get("having")
+        if isinstance(existing_having, exp.Having) and existing_having.this is not None:
+            existing_having.set(
+                "this",
+                exp.And(
+                    this=exp.Paren(this=existing_having.this),
+                    expression=k_cond,
+                ),
+            )
+        else:
+            select.set("having", exp.Having(this=k_cond))
+
+
 def validate_and_resolve(
     sql: str,
     dialect: Dialect,
     role: Role,
     catalog: SensitivityCatalog,
+    *,
+    min_k_anonymity: int = 5,
 ) -> GuardDecision:
-    """Validate SQL via sqlglot AST, expand wildcards, and attribute column lineage."""
+    """Validate SQL via sqlglot AST, expand wildcards, attribute lineage, and enforce k-anonymity."""
+    if (
+        isinstance(min_k_anonymity, bool)
+        or not isinstance(min_k_anonymity, int)
+        or min_k_anonymity < 1
+    ):
+        raise ValueError(
+            f"min_k_anonymity must be an integer >= 1, got {min_k_anonymity!r}"
+        )
+
     if not sql or not sql.strip():
         return GuardDecision(allowed=False, block_reason="Empty SQL query")
 
@@ -1399,6 +1576,8 @@ def validate_and_resolve(
             referenced_tables=set(),
         )
         resolved = _resolve_query(root, None, ctx)
+        if role != "dba":
+            _apply_k_anonymity_guard(root, min_k_anonymity)
         rewritten_sql = root.sql(dialect=dialect)
     except _GuardBlockError as exc:
         return GuardDecision(allowed=False, block_reason=exc.reason)

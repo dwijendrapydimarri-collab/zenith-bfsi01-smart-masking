@@ -1,0 +1,28 @@
+meta {
+  name: Catalog Sensitivity Lineage Graph
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{base_url}}/catalog/graph?dialect={{dialect}}
+  body: none
+  auth: inherit
+}
+
+params:query {
+  dialect: {{dialect}}
+}
+
+headers {
+  Authorization: Bearer {{token_analyst}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.dialect: eq sqlite
+  res.body.nodes: isArray
+  res.body.nodes.length: eq 9
+  res.body.edges: isArray
+  res.body.edges.length: eq 12
+}

@@ -1,0 +1,27 @@
+meta {
+  name: Auth - 401 Forged alg none JWT
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhdHRhY2tlciIsInJvbGUiOiJkYmEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OX0.
+}
+
+body:json {
+  {
+    "sql": "SELECT branch_id, branch_name FROM branches LIMIT 1",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq UNSUPPORTED_ALGORITHM
+}

@@ -1,0 +1,25 @@
+meta {
+  name: Audit Compliance Evidence Pack
+  type: http
+  seq: 22
+}
+
+get {
+  url: {{base_url}}/audit/evidence-pack
+  body: none
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_auditor}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.generated_role: eq auditor
+  res.body.audit_verification.valid: eq true
+  res.body.db_checksums.sqlite.root_sha256: matches ^[0-9a-f]{64}$
+  res.body.catalog_summaries.sqlite.table_count: eq 9
+  res.body.overrides.length: gte 1
+  res.body.metrics.queries_total: gte 1
+}

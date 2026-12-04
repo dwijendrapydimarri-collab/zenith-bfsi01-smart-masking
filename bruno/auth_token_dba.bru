@@ -1,0 +1,29 @@
+meta {
+  name: Auth Token - DBA
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/auth/token
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "role": "dba",
+    "sub": "bruno-dba"
+  }
+}
+
+script:post-response {
+  bru.setVar("token_dba", res.body.access_token);
+}
+
+assert {
+  res.status: eq 200
+  res.body.access_token: isString
+  res.body.token_type: eq bearer
+  res.body.role: eq dba
+}

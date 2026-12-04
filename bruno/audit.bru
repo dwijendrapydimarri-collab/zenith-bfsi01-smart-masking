@@ -1,7 +1,7 @@
 meta {
   name: Audit Entries
   type: http
-  seq: 8
+  seq: 20
 }
 
 get {
@@ -13,6 +13,10 @@ get {
 params:query {
   limit: 25
   offset: 0
+}
+
+headers {
+  Authorization: Bearer {{token_auditor}}
 }
 
 assert {

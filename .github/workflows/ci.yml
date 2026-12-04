@@ -43,6 +43,8 @@ jobs:
       ZENITH_POSTGRES_URL: postgresql+psycopg://bank:bankpass@127.0.0.1:5432/bankdb
       ZENITH_MYSQL_URL: mysql+pymysql://root:bankpass@127.0.0.1:3306/bankdb
       ZENITH_AUDIT_DB_PATH: data/audit.db
+      ZENITH_AUDIT_POSTGRES_URL: postgresql+psycopg://bank:bankpass@127.0.0.1:5432/auditdb
+      ZENITH_JWT_SECRET: zenith-bfsi01-ci-jwt-secret-key-2026
 
     steps:
       - name: Checkout repository
@@ -57,6 +59,20 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: Create isolated auditdb database in PostgreSQL
+        run: |
+          uv run python -c "
+          import psycopg
+          with psycopg.connect('postgresql://bank:bankpass@127.0.0.1:5432/bankdb', autocommit=True) as conn:
+              with conn.cursor() as cur:
+                  cur.execute(\"SELECT 1 FROM pg_database WHERE datname = 'auditdb'\")
+                  if cur.fetchone() is None:
+                      cur.execute('CREATE DATABASE auditdb')
+                      print('Created auditdb')
+                  else:
+                      print('auditdb already exists')
+          "
+
       - name: Seed SQLite, PostgreSQL, and MySQL backends
         run: uv run python -m db.seed --dialect all
 
@@ -68,7 +84,7 @@ jobs:
           uv run python -c "
           import xml.etree.ElementTree as ET, sys
           root = ET.parse('pytest-report.xml').getroot()
-          suite = root.find('testsuite') or root
+          suite = root.find('testsuite'); suite = root if suite is None else suite
           tests = int(suite.attrib['tests'])
           skipped = int(suite.attrib.get('skipped', 0))
           failures = int(suite.attrib.get('failures', 0))

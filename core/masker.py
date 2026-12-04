@@ -114,20 +114,27 @@ def mask_phone(value: str) -> str:
     return "".join(chars)
 
 
-def bucket_numeric_amount(value: int | float, column_name: str) -> str:
-    """Bucket monetary figures deterministically for support role or redact salary."""
+def bucket_numeric_amount(value: int | float | Decimal | str, column_name: str) -> str:
+    """Bucket monetary figures deterministically using Decimal comparisons or redact salary."""
     if "salary" in column_name.lower():
         return "[REDACTED]"
-    amount = float(value)
-    if amount < 0:
+    if isinstance(value, bool):
+        return "[REDACTED]"
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return "[REDACTED]"
+    if not amount.is_finite():
+        return "[REDACTED]"
+    if amount < Decimal("0"):
         return "<0"
-    if amount < 1000.0:
+    if amount < Decimal("1000"):
         return "0-1K"
-    if amount < 10000.0:
+    if amount < Decimal("10000"):
         return "1K-10K"
-    if amount < 50000.0:
+    if amount < Decimal("50000"):
         return "10K-50K"
-    if amount < 250000.0:
+    if amount < Decimal("250000"):
         return "50K-250K"
     return "250K+"
 
@@ -157,13 +164,20 @@ def scrub_free_text(text: str) -> str:
     return scrubbed
 
 
-def _normalize_two_decimals(value: int | float | str) -> float | str:
-    """Quantize a numeric financial value to 2 decimal places."""
+def _normalize_two_decimals(value: int | float | Decimal | str) -> str:
+    """Quantize a numeric financial value to a canonical fixed-2-decimal string."""
+    if isinstance(value, bool):
+        return str(value)
     try:
-        dec = Decimal(str(value))
-    except (InvalidOperation, ValueError):
+        dec = value if isinstance(value, Decimal) else Decimal(str(value))
+        if not dec.is_finite():
+            return value if isinstance(value, str) else str(value)
+        quantized = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError):
         return value if isinstance(value, str) else str(value)
-    return float(dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    if quantized.is_zero():
+        return "0.00"
+    return f"{quantized:f}"
 
 
 def _projection_col_names(projection: ProjectedColumn) -> set[str]:
@@ -175,7 +189,7 @@ def _projection_col_names(projection: ProjectedColumn) -> set[str]:
 def _is_numeric_financial_projection(
     projection: ProjectedColumn,
     col_names: set[str],
-    value: CellValue,
+    value: CellValue | Decimal,
 ) -> bool:
     if projection.is_numeric_financial:
         return True
@@ -187,7 +201,7 @@ def _is_numeric_financial_projection(
     ):
         return False
     if col_names & _NUMERIC_FINANCIAL_COLUMN_NAMES:
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return isinstance(value, (int, float, Decimal, str)) and not isinstance(value, bool)
     return False
 
 
@@ -205,17 +219,31 @@ def _is_column_masked(projection: ProjectedColumn, role: Role) -> bool:
 
 
 def _mask_cell(
-    value: CellValue,
+    value: CellValue | Decimal,
     projection: ProjectedColumn,
     role: Role,
     mask_salt: str,
 ) -> CellValue:
     """Apply role-specific masking or scrubbing to a single result cell."""
-    if role == "dba" or value is None:
-        return value
+    if value is None:
+        return None
 
     tag = projection.effective_tag
     col_names = _projection_col_names(projection)
+
+    if role == "dba":
+        if (
+            tag == "FINANCIAL_CONFIDENTIAL"
+            and not (
+                col_names & _CVV_COLUMN_NAMES
+                or any("cvv" in name or "cvc" in name for name in col_names)
+            )
+            and _is_numeric_financial_projection(projection, col_names, value)
+            and isinstance(value, (int, float, Decimal, str))
+            and not isinstance(value, bool)
+        ):
+            return _normalize_two_decimals(value)
+        return value if not isinstance(value, Decimal) else str(value)
 
     if tag in ("PII_HIGH", "PSEUDO_KEY"):
         if role == "support":
@@ -228,21 +256,16 @@ def _mask_cell(
 
         if _is_numeric_financial_projection(projection, col_names, value):
             if role == "support":
-                try:
-                    if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        numeric_val: int | float = value
-                    else:
-                        numeric_val = float(str(value))
-                except (ValueError, TypeError):
+                if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
                     return "[REDACTED]"
                 salary_col = next(
                     (name for name in col_names if "salary" in name),
                     projection.sources[0].column if projection.sources else projection.output_name,
                 )
-                return bucket_numeric_amount(numeric_val, salary_col)
-            if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+                return bucket_numeric_amount(value, salary_col)
+            if isinstance(value, (int, float, Decimal, str)) and not isinstance(value, bool):
                 return _normalize_two_decimals(value)
-            return value
+            return value if not isinstance(value, Decimal) else str(value)
 
         text_val = str(value)
         if col_names & _ACCOUNT_NUMBER_COLUMN_NAMES:
@@ -258,7 +281,7 @@ def _mask_cell(
     if projection.is_free_text:
         return scrub_free_text(str(value))
 
-    return value
+    return value if not isinstance(value, Decimal) else str(value)
 
 
 def apply_masking(
@@ -274,9 +297,6 @@ def apply_masking(
         if _is_column_masked(proj, role) and proj.output_name not in seen_masked:
             masked_columns.append(proj.output_name)
             seen_masked.add(proj.output_name)
-
-    if role == "dba":
-        return [dict(row) for row in rows], []
 
     proj_by_name: dict[str, ProjectedColumn] = {
         proj.output_name: proj for proj in projections

@@ -1,0 +1,29 @@
+meta {
+  name: Auth Token - Auditor
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{base_url}}/auth/token
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "role": "auditor",
+    "sub": "bruno-auditor"
+  }
+}
+
+script:post-response {
+  bru.setVar("token_auditor", res.body.access_token);
+}
+
+assert {
+  res.status: eq 200
+  res.body.access_token: isString
+  res.body.token_type: eq bearer
+  res.body.role: eq auditor
+}

@@ -1,0 +1,20 @@
+meta {
+  name: Prometheus Metrics
+  type: http
+  seq: 23
+}
+
+get {
+  url: {{base_url}}/metrics
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body: contains zenith_queries_total
+  res.body: contains zenith_blocked_total
+  res.body: contains zenith_circuit_breaker_state
+  res.body: contains zenith_query_latency_ms_avg
+  res.body: contains zenith_query_latency_ms_p95
+}

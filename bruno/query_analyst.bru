@@ -1,7 +1,7 @@
 meta {
-  name: Query - Analyst (Joinable Pseudonym Aggregation)
+  name: Query - Analyst (Joinable Pseudonym + k-Anonymity Aggregation)
   type: http
-  seq: 5
+  seq: 13
 }
 
 post {
@@ -10,9 +10,13 @@ post {
   auth: inherit
 }
 
+headers {
+  Authorization: Bearer {{token_analyst}}
+}
+
 body:json {
   {
-    "sql": "SELECT a.account_id, COUNT(t.txn_id) AS txn_count, SUM(t.amount) AS total_amount FROM accounts a JOIN transactions t ON a.account_id = t.account_id GROUP BY a.account_id LIMIT 5",
+    "sql": "SELECT c.customer_id, COUNT(t.txn_id) AS txn_count, SUM(t.amount) AS total_amount FROM customers c JOIN accounts a ON c.customer_id = a.customer_id JOIN transactions t ON a.account_id = t.account_id GROUP BY c.customer_id LIMIT 5",
     "role": "analyst",
     "dialect": "{{dialect}}"
   }
@@ -24,5 +28,9 @@ assert {
   res.body.blocked: eq false
   res.body.role: eq analyst
   res.body.row_count: gt 0
-  res.body.masked_columns: contains account_id
+  res.body.masked_columns: contains customer_id
+  res.body.rows[0].customer_id: matches ^[0-9a-f]{64}$
+  res.body.rows[0].txn_count: gte 5
+  res.body.rows[0].total_amount: matches ^\d+\.\d{2}$
+  res.body.state_trace: contains POLICY_CHECKED
 }

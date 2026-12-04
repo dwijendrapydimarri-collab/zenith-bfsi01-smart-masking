@@ -1,0 +1,29 @@
+meta {
+  name: Auth Token - Support
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{base_url}}/auth/token
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "role": "support",
+    "sub": "bruno-support"
+  }
+}
+
+script:post-response {
+  bru.setVar("token_support", res.body.access_token);
+}
+
+assert {
+  res.status: eq 200
+  res.body.access_token: isString
+  res.body.token_type: eq bearer
+  res.body.role: eq support
+}

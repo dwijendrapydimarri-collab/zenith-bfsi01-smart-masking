@@ -1,0 +1,29 @@
+meta {
+  name: Auth Token - Analyst
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base_url}}/auth/token
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "role": "analyst",
+    "sub": "bruno-analyst"
+  }
+}
+
+script:post-response {
+  bru.setVar("token_analyst", res.body.access_token);
+}
+
+assert {
+  res.status: eq 200
+  res.body.access_token: isString
+  res.body.token_type: eq bearer
+  res.body.role: eq analyst
+}

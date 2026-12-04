@@ -1,7 +1,7 @@
 meta {
   name: Sensitivity Catalog
   type: http
-  seq: 2
+  seq: 8
 }
 
 get {
@@ -14,9 +14,14 @@ params:query {
   dialect: {{dialect}}
 }
 
+headers {
+  Authorization: Bearer {{token_analyst}}
+}
+
 assert {
   res.status: eq 200
   res.body.dialect: eq sqlite
   res.body.tables.customers.table_name: eq customers
   res.body.tables.support_tickets.table_name: eq support_tickets
+  res.body.tables.support_tickets.columns[0].signals: isDefined
 }

@@ -1,13 +1,17 @@
 meta {
   name: Query - Blocked SUBSTR Exfiltration Probe
   type: http
-  seq: 7
+  seq: 15
 }
 
 post {
   url: {{base_url}}/query
   body: json
   auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_analyst}}
 }
 
 body:json {
@@ -24,4 +28,5 @@ assert {
   res.body.blocked: eq true
   res.body.block_reason: isDefined
   res.body.row_count: eq 0
+  res.body.state_trace: contains POLICY_BLOCKED
 }

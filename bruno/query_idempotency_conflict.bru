@@ -1,0 +1,28 @@
+meta {
+  name: Query - Idempotency Conflict (409 Different Payload)
+  type: http
+  seq: 19
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_support}}
+  X-Request-Id: {{idempotency_req_id}}
+}
+
+body:json {
+  {
+    "sql": "SELECT branch_id, branch_name FROM branches ORDER BY branch_id LIMIT 3",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 409
+  res.body.code: eq IDEMPOTENCY_CONFLICT
+}

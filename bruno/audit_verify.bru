@@ -1,13 +1,17 @@
 meta {
   name: Verify Audit Hash Chain
   type: http
-  seq: 9
+  seq: 21
 }
 
 get {
   url: {{base_url}}/audit/verify
   body: none
   auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_auditor}}
 }
 
 assert {

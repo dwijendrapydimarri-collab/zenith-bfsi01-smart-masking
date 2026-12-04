@@ -1,0 +1,23 @@
+meta {
+  name: Auth - 401 Missing JWT
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{base_url}}/query
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "sql": "SELECT branch_id, branch_name FROM branches LIMIT 1",
+    "dialect": "{{dialect}}"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.code: eq MISSING_TOKEN
+}

@@ -1,0 +1,34 @@
+meta {
+  name: Catalog Centaur Override (Auditor)
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{base_url}}/catalog/override
+  body: json
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_auditor}}
+}
+
+body:json {
+  {
+    "dialect": "{{dialect}}",
+    "table_name": "branches",
+    "column_name": "city",
+    "tag": "PII_HIGH",
+    "reason": "Bruno V1 verification override: classify branch city under strict residency policy"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.table_name: eq branches
+  res.body.column_name: eq city
+  res.body.tag: eq PII_HIGH
+  res.body.overridden_role: eq auditor
+  res.body.audit_entry_hash: isString
+}

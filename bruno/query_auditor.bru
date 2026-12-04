@@ -1,13 +1,17 @@
 meta {
   name: Query - Auditor (Salted SHA-256 + Partial Mask)
   type: http
-  seq: 4
+  seq: 12
 }
 
 post {
   url: {{base_url}}/query
   body: json
   auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_auditor}}
 }
 
 body:json {
@@ -25,5 +29,8 @@ assert {
   res.body.role: eq auditor
   res.body.masked_columns: contains full_name
   res.body.masked_columns: contains card_number
+  res.body.masked_columns: contains description
   res.body.rows[0].card_number: contains -XXXX-XXXX-
+  res.body.rows[0].balance: matches ^\d+\.\d{2}$
+  res.body.state_trace: contains MASKED
 }

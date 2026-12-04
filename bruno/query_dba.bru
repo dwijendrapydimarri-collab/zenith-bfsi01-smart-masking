@@ -1,13 +1,17 @@
 meta {
   name: Query - DBA (Unmasked)
   type: http
-  seq: 3
+  seq: 11
 }
 
 post {
   url: {{base_url}}/query
   body: json
   auth: inherit
+}
+
+headers {
+  Authorization: Bearer {{token_dba}}
 }
 
 body:json {
@@ -24,5 +28,9 @@ assert {
   res.body.blocked: eq false
   res.body.role: eq dba
   res.body.row_count: gt 0
+  res.body.masked_columns.length: eq 0
+  res.body.rows[0].balance: matches ^\d+\.\d{2}$
   res.body.entry_hash: isString
+  res.body.state_trace: contains EXECUTED_RO
+  res.body.state_trace: contains AUDITED
 }

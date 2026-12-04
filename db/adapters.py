@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import MetaData, Table, asc, create_engine, event, inspect, select, text
+from sqlalchemy import Float, MetaData, Numeric, Table, asc, create_engine, event, inspect, select, text
 from sqlalchemy.engine import Engine, URL, make_url
 
 from core.config import ProxySettings
-from core.models import CellValue, DatabaseChecksum, Dialect, TableChecksum
+from core.models import (
+    CellValue,
+    DatabaseChecksum,
+    Dialect,
+    ForeignKeyEdge,
+    TableChecksum,
+)
 
 
 def _sqlite_file_path_from_url(url: URL) -> str | None:
@@ -35,6 +42,8 @@ def _sqlite_file_path_from_url(url: URL) -> str | None:
     elif path_part.startswith("file:"):
         path_part = path_part[len("file:") :]
 
+    if not path_part or path_part == ":memory:":
+        return None
     return path_part.replace("\\", "/")
 
 
@@ -177,6 +186,19 @@ def create_seeder_engine(dialect: Dialect, dsn: str) -> Engine:
     raise ValueError(f"Unsupported dialect: {dialect!r}")
 
 
+def _quantize_decimal_str(value: Decimal) -> str:
+    """Quantize a Decimal to a canonical fixed-2-decimal string with ROUND_HALF_UP."""
+    if value.is_nan() or value.is_infinite():
+        return str(value)
+    text_val = str(value)
+    with localcontext() as ctx:
+        ctx.prec = max(64, len(text_val) + 8, max(0, value.adjusted()) + 16)
+        quantized = Decimal(text_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if quantized == Decimal("0.00"):
+        return "0.00"
+    return f"{quantized:.2f}"
+
+
 def normalize_cell(value: object) -> CellValue:
     """Normalize driver-specific SQL values into canonical JSON-compatible CellValue."""
     if value is None:
@@ -186,11 +208,11 @@ def normalize_cell(value: object) -> CellValue:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return str(value)
         return value
     if isinstance(value, Decimal):
-        if value.is_nan() or value.is_infinite():
-            return str(value)
-        return float(Decimal(str(value)).quantize(Decimal("0.01")))
+        return _quantize_decimal_str(value)
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, date):
@@ -200,6 +222,30 @@ def normalize_cell(value: object) -> CellValue:
     if isinstance(value, str):
         return value
     return str(value)
+
+
+def _normalize_checksum_cell(value: object, *, is_numeric_decimal: bool) -> CellValue:
+    """Normalize a cell for cross-dialect checksums, unifying Numeric/Decimal columns."""
+    if value is None:
+        return None
+    if is_numeric_decimal and not isinstance(value, bool):
+        if isinstance(value, Decimal):
+            return _quantize_decimal_str(value)
+        if isinstance(value, int):
+            return _quantize_decimal_str(Decimal(value))
+        if isinstance(value, float):
+            if math.isnan(value) or math.isinf(value):
+                return str(value)
+            return _quantize_decimal_str(Decimal(str(value)))
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped:
+                try:
+                    return _quantize_decimal_str(Decimal(stripped))
+                except InvalidOperation:
+                    return value
+            return value
+    return normalize_cell(value)
 
 
 def execute_readonly_query(
@@ -244,6 +290,58 @@ def inspect_schema(
     return schema
 
 
+def inspect_foreign_keys(engine: Engine) -> list[ForeignKeyEdge]:
+    """Inspect foreign-key constraints across all tables in deterministic sorted order."""
+    inspector = inspect(engine)
+    table_names = sorted(inspector.get_table_names(), key=str.lower)
+    edges: list[ForeignKeyEdge] = []
+
+    for table_name in table_names:
+        source_table = table_name.lower()
+        for fk in inspector.get_foreign_keys(table_name):
+            raw_target = fk.get("referred_table")
+            target_table = str(raw_target).strip().lower() if raw_target is not None else ""
+            constrained = [
+                str(col).strip().lower()
+                for col in (fk.get("constrained_columns") or [])
+                if str(col).strip()
+            ]
+            referred = [
+                str(col).strip().lower()
+                for col in (fk.get("referred_columns") or [])
+                if str(col).strip()
+            ]
+            raw_name = fk.get("name")
+            constraint_name = (
+                str(raw_name).strip()
+                if raw_name is not None and str(raw_name).strip()
+                else None
+            )
+            if not target_table or not constrained or len(constrained) != len(referred):
+                continue
+            for src_col, tgt_col in zip(constrained, referred, strict=True):
+                edges.append(
+                    ForeignKeyEdge(
+                        source_table=source_table,
+                        source_column=src_col,
+                        target_table=target_table,
+                        target_column=tgt_col,
+                        constraint_name=constraint_name,
+                    )
+                )
+
+    return sorted(
+        edges,
+        key=lambda edge: (
+            edge.source_table,
+            edge.source_column,
+            edge.target_table,
+            edge.target_column,
+            edge.constraint_name or "",
+        ),
+    )
+
+
 def compute_db_checksum(engine: Engine, dialect: Dialect) -> DatabaseChecksum:
     """Compute deterministic per-table and root SHA-256 digests over all rows."""
     inspector = inspect(engine)
@@ -260,6 +358,11 @@ def compute_db_checksum(engine: Engine, dialect: Dialect) -> DatabaseChecksum:
             actual_table_name = actual_name_by_lower[table_key]
             table_obj = Table(actual_table_name, metadata, autoload_with=conn)
             col_by_lower = {col.name.lower(): col for col in table_obj.columns}
+            numeric_cols = {
+                name
+                for name, col in col_by_lower.items()
+                if isinstance(col.type, Numeric) and not isinstance(col.type, Float)
+            }
             sorted_col_names = sorted(col_by_lower.keys())
             select_cols = [col_by_lower[name] for name in sorted_col_names]
 
@@ -276,7 +379,10 @@ def compute_db_checksum(engine: Engine, dialect: Dialect) -> DatabaseChecksum:
             for raw_row in result:
                 row_count += 1
                 normalized_row: dict[str, CellValue] = {
-                    col_name: normalize_cell(cell_val)
+                    col_name: _normalize_checksum_cell(
+                        cell_val,
+                        is_numeric_decimal=(col_name in numeric_cols),
+                    )
                     for col_name, cell_val in zip(
                         sorted_col_names, raw_row, strict=True
                     )
